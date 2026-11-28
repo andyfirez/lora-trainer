@@ -71,7 +71,7 @@ def build_latent_cache(
             raise ValueError(
                 f"Prepared image {image_path.name} size {image.size} must be divisible by 8 for VAE"
             )
-        pixel_values = transform(image).unsqueeze(0).to(device, dtype=torch.float32)
+        pixel_values = transform(image).unsqueeze(0).to(device, dtype=vae.dtype)
 
         with torch.no_grad():
             latent = vae.encode(pixel_values).latent_dist.sample()

@@ -244,7 +244,7 @@ class SDXLLoRATrainer(BaseLoRATrainer):
         else:
             pixel_values = batch["pixel_values"].to(device)
             with torch.no_grad():
-                latents = vae.encode(pixel_values.to(dtype=torch.float32)).latent_dist.sample()
+                latents = vae.encode(pixel_values.to(dtype=vae.dtype)).latent_dist.sample()
                 latents = latents * vae.config.scaling_factor
                 latents = latents.to(dtype=weight_dtype)
 
