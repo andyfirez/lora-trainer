@@ -8,6 +8,7 @@ const MODEL_TYPE_LABELS: Record<string, string> = {
   sdxl: "SDXL",
   flux1: "Flux.1",
   flux2_klein: "FLUX.2 Klein",
+  anima: "Anima",
 };
 
 function formatElapsed(seconds: number | null | undefined): string | null {

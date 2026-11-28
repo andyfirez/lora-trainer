@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from src.services.datasets.cache_files import CacheKind, delete_caches
 from src.db.tables.dataset import Dataset
 from src.services.datasets.captions import list_image_filenames
 from src.services.datasets.formats import IMAGE_EXTENSIONS, PREPARED_EXTENSION
@@ -603,6 +604,4 @@ def recompute_preprocess_ready(
 
 
 def invalidate_latent_cache_for_prepared(prepared_path: Path) -> None:
-    npz_path = prepared_path.parent / f"{prepared_path.stem}_sdxl.npz"
-    if npz_path.is_file():
-        npz_path.unlink(missing_ok=True)
+    delete_caches(prepared_path.parent, prepared_path.stem, CacheKind.LATENT)

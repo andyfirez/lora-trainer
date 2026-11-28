@@ -7,6 +7,7 @@ from pathlib import Path
 
 from src.db.repositories.dataset_image_crop_repo import DatasetImageCropRepository
 from src.db.tables.dataset import Dataset
+from src.services.datasets.cache_files import delete_caches, parse_cache_name
 from src.services.datasets.captions import list_image_filenames
 from src.services.datasets.paths import dataset_image_dir, dataset_image_dir_str
 from src.services.datasets.formats import IMAGE_EXTENSIONS, PREPARED_EXTENSION
@@ -58,8 +59,6 @@ def _remove_prepared_artifacts_for_stem(
     for ext in IMAGE_EXTENSIONS:
         candidates.append(prepared_dir / f"{stem}{ext}")
     candidates.append(prepared_dir / f"{stem}{PREPARED_EXTENSION}")
-    candidates.append(prepared_dir / f"{stem}_sdxl.npz")
-    candidates.append(prepared_dir / f"{stem}_te.npz")
 
     seen: set[Path] = set()
     for path in candidates:
@@ -68,10 +67,10 @@ def _remove_prepared_artifacts_for_stem(
         seen.add(path)
         if not path.is_file():
             continue
-        if path.suffix.lower() in IMAGE_EXTENSIONS or path.name.endswith("_sdxl.npz"):
-            invalidate_latent_cache_for_prepared(path)
         path.unlink(missing_ok=True)
         removed.append(path.name)
+
+    removed.extend(delete_caches(prepared_dir, stem))
 
     if filename_hint is not None:
         invalidate_te_cache_for_image(image_dir, filename_hint, target_resolution)
@@ -95,15 +94,11 @@ def _remove_orphan_prepared_files(
         if not path.is_file():
             continue
         name = path.name
-        if name.endswith("_sdxl.npz"):
-            stem = name[: -len("_sdxl.npz")]
-        elif name.endswith("_te.npz"):
-            stem = name[: -len("_te.npz")]
-        else:
-            stem = path.stem
+        cache = parse_cache_name(name)
+        stem = cache.stem if cache is not None else path.stem
         if stem in valid_stems:
             continue
-        if path.suffix.lower() in IMAGE_EXTENSIONS or name.endswith("_sdxl.npz"):
+        if path.suffix.lower() in IMAGE_EXTENSIONS:
             invalidate_latent_cache_for_prepared(path)
         path.unlink(missing_ok=True)
         removed.append(name)

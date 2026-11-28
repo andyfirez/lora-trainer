@@ -22,6 +22,10 @@ def trainer_class_for(model_type: ModelType) -> type[BaseLoRATrainer]:
         from src.trainer.flux2.trainer import Flux2KleinLoRATrainer
 
         return Flux2KleinLoRATrainer
+    if model_type == ModelType.ANIMA:
+        from src.trainer.anima.trainer import AnimaLoRATrainer
+
+        return AnimaLoRATrainer
     raise ValueError(f"Unsupported model type: {model_type}")
 
 

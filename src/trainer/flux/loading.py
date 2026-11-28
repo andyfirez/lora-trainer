@@ -474,14 +474,17 @@ def _align_qwen3_config_with_weights(config, state_dict: dict) -> None:
 
 def load_qwen3(
     weights_path: Path,
-    config_dir: Path,
+    config_dir: Path | None,
     *,
     compute_dtype: torch.dtype,
     quantization: FluxQuantization,
+    config: Any = None,
 ) -> nn.Module:
+    """``config`` replaces the ``config.json`` of ``config_dir`` when given."""
     from transformers import Qwen3Config, Qwen3Model
 
-    config = Qwen3Config.from_pretrained(str(config_dir))
+    if config is None:
+        config = Qwen3Config.from_pretrained(str(config_dir))
     raw = load_safetensors(weights_path)
     state_dict = strip_known_prefix(raw, ("model.",)) if any(k.startswith("model.") for k in raw) else raw
     state_dict = {k: v for k, v in state_dict.items() if not k.startswith("lm_head.")}

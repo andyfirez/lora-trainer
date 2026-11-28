@@ -14,8 +14,8 @@ from src.trainer.concept_training_metadata import (
     ConceptTrainingMetadata,
     ImageTrainingMeta,
 )
-from src.trainer.config import ConceptConfig, TrainConfig
-from src.trainer.sdxl.caption import join_trigger_words_and_text
+from src.trainer.config import CaptionProcessingConfig, ConceptConfig, TrainConfig
+from src.trainer.sdxl.caption import join_trigger_words_and_text, process_caption
 
 
 def _concept_image_dir(concept: ConceptConfig) -> Path:
@@ -34,12 +34,22 @@ def _build_caption(raw: str, concept: ConceptConfig) -> str:
     return join_trigger_words_and_text(concept.trigger_words, raw, concept.caption_suffix)
 
 
-def _load_caption(image_path: Path, concept: ConceptConfig) -> str:
+def _read_caption_text(image_path: Path, concept: ConceptConfig) -> str:
     caption_path = image_path.with_suffix(concept.caption_extension)
-    raw = ""
     if caption_path.is_file():
-        raw = caption_path.read_text(encoding="utf-8").strip()
-    return _build_caption(raw, concept)
+        return caption_path.read_text(encoding="utf-8").strip()
+    return ""
+
+
+def _load_caption(
+    image_path: Path,
+    concept: ConceptConfig,
+    processing: CaptionProcessingConfig | None = None,
+) -> str:
+    raw = _read_caption_text(image_path, concept)
+    if processing is None or not processing.enabled:
+        return _build_caption(raw, concept)
+    return process_caption(concept.trigger_words, raw, concept.caption_suffix, processing)
 
 
 def collect_all_image_paths_and_captions(
@@ -97,8 +107,10 @@ class ConceptDataset(Dataset):
         cache_mode: bool = False,
         enable_bucket: bool = False,
         image_meta: dict[str, ImageTrainingMeta] | None = None,
+        caption_processing: CaptionProcessingConfig | None = None,
     ) -> None:
         self._concept = concept
+        self._caption_processing = caption_processing
         self._resolution = resolution
         self._enable_bucket = enable_bucket
         self._image_meta = image_meta or {}
@@ -150,7 +162,7 @@ class ConceptDataset(Dataset):
     def __getitem__(self, idx: int) -> dict:
         original_path = self._image_paths[idx % len(self._image_paths)]
         prepared_path = self._prepared_path(original_path)
-        caption = _load_caption(original_path, self._concept)
+        caption = _load_caption(original_path, self._concept, self._caption_processing)
         meta = self._meta_for(original_path.name)
         add_time_ids = torch.tensor(meta.add_time_ids, dtype=torch.float32)
         if self._cache_mode:
@@ -190,6 +202,7 @@ def build_training_dataset(
                 cache_mode=cache_mode,
                 enable_bucket=enable_bucket,
                 image_meta=image_meta,
+                caption_processing=config.caption_processing,
             )
         )
     if len(datasets) == 1:

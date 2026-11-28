@@ -1,8 +1,8 @@
-"""Resolve and validate local model files for Flux.1 / FLUX.2 Klein training.
+"""Resolve and validate local model files for Flux.1 / FLUX.2 Klein / Anima training.
 
 Everything is local: no Hugging Face ids and no downloads. Every component is a single
-``.safetensors`` file; text encoders additionally need a directory with ``config.json``
-and tokenizer files.
+``.safetensors`` file; text encoders additionally need a directory with tokenizer files
+(plus ``config.json`` for the Flux ones).
 """
 
 from __future__ import annotations
@@ -37,13 +37,13 @@ def resolve_weights_file(label: str, raw: str) -> Path:
     return path
 
 
-def resolve_tokenizer_dir(label: str, raw: str) -> Path:
+def resolve_tokenizer_dir(label: str, raw: str, *, require_config: bool = True) -> Path:
     if not raw or not raw.strip():
         raise ValueError(f"{label}: tokenizer directory is required")
     path = resolve_model_path(raw)
     if not path.is_dir():
         raise ValueError(f"{label}: tokenizer directory not found: {path}")
-    if not (path / "config.json").is_file():
+    if require_config and not (path / "config.json").is_file():
         raise ValueError(f"{label}: config.json is missing in {path}")
     if not any((path / marker).is_file() for marker in _TOKENIZER_MARKERS):
         raise ValueError(
@@ -59,7 +59,7 @@ def resolve_text_encoder_files(label: str, files: TextEncoderFiles) -> tuple[Pat
     )
 
 
-def validate_flux_model_files(config: TrainConfig) -> None:
+def validate_model_files(config: TrainConfig) -> None:
     from src.trainer.config import ModelType
 
     if config.model_type == ModelType.FLUX1:
@@ -75,3 +75,11 @@ def validate_flux_model_files(config: TrainConfig) -> None:
         resolve_weights_file("FLUX.2 Klein transformer", klein.transformer_path)
         resolve_weights_file("FLUX.2 VAE", klein.vae_path)
         resolve_text_encoder_files("Qwen3", klein.qwen3)
+    elif config.model_type == ModelType.ANIMA:
+        anima = config.anima
+        assert anima is not None
+        resolve_weights_file("Anima diffusion model", anima.transformer_path)
+        resolve_weights_file("Qwen-Image VAE", anima.vae_path)
+        resolve_weights_file("Qwen3 weights", anima.qwen3.weights_path)
+        resolve_tokenizer_dir("Qwen3", anima.qwen3.tokenizer_dir, require_config=False)
+        resolve_tokenizer_dir("T5", anima.t5_tokenizer_dir, require_config=False)

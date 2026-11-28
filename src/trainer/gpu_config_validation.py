@@ -21,7 +21,7 @@ def validate_gpu_config(
     vae_dtype: VaeDtype,
     model_type: ModelType = ModelType.SDXL,
 ) -> None:
-    if model_type.is_flux and mixed_precision != WeightDtype.BFLOAT_16:
+    if model_type.is_flow_dit and mixed_precision != WeightDtype.BFLOAT_16:
         raise ValueError(
             f"{model_type.value} training requires mixed_precision=bfloat16 "
             f"(got {mixed_precision.value}). Set gpu.mixed_precision to bfloat16 in settings."

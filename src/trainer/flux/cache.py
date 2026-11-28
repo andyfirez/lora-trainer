@@ -30,6 +30,7 @@ def build_flux_latent_cache(
     to_disk: bool,
     *,
     tag: str,
+    encode: Callable[[nn.Module, Tensor], Tensor],
     multiple_of: int = 16,
     on_progress: Optional[CacheProgressCallback] = None,
     log: logging.Logger | None = None,
@@ -57,7 +58,7 @@ def build_flux_latent_cache(
                 )
             pixels = _PIXEL_TRANSFORM(image).unsqueeze(0).to(device, dtype=vae_dtype)
             with torch.no_grad():
-                latent = vae.encode(pixels).latent_dist.sample().squeeze(0).float().cpu()
+                latent = encode(vae, pixels).squeeze(0).float().cpu()
             if to_disk:
                 np.savez(npz, latents=latent.numpy())
             cache[str(image_path)] = latent

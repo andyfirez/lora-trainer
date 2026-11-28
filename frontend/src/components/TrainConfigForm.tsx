@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Plus, X } from "lucide-react";
 import PathInput from "@/components/PathInput";
 import FieldHint from "@/components/FieldHint";
+import TrainingPresets from "@/components/TrainingPresets";
 import { inputClassName, labelClassName } from "@/components/ui/Input";
 import { selectClassName } from "@/components/ui/Select";
 import { datasetsApi } from "@/lib/api/datasets";
@@ -242,12 +243,13 @@ function normalizeConcept(concept: unknown, datasets?: Dataset[]): Config {
   return item;
 }
 
-type ModelType = "sdxl" | "flux1" | "flux2_klein";
+type ModelType = "sdxl" | "flux1" | "flux2_klein" | "anima";
 
 const MODEL_TYPE_OPTIONS: { value: ModelType; label: string }[] = [
   { value: "sdxl", label: "SDXL" },
   { value: "flux1", label: "Flux.1 (dev / schnell)" },
   { value: "flux2_klein", label: "FLUX.2 Klein" },
+  { value: "anima", label: "Anima" },
 ];
 
 const QUANTIZATION_OPTIONS = [
@@ -262,13 +264,29 @@ const TIMESTEP_DISTRIBUTION_OPTIONS = [
 ];
 
 const FLUX_FLOW_DEFAULTS = { timestep_distribution: "logit_normal", timestep_shift: 3.0, guidance_scale: 1.0 };
+const ANIMA_FLOW_DEFAULTS = { ...FLUX_FLOW_DEFAULTS, timestep_shift: 1.0 };
 const EMPTY_TEXT_ENCODER = { weights_path: "", tokenizer_dir: "" };
+const DEFAULT_UNET_LR: Record<ModelType, number> = {
+  sdxl: 0.00005,
+  flux1: 0.0001,
+  flux2_klein: 0.0001,
+  anima: 0.0003,
+};
 
 function isFluxModelType(value: unknown): boolean {
   return value === "flux1" || value === "flux2_klein";
 }
 
-function defaultFluxSection(type: ModelType): Config {
+function defaultModelSection(type: ModelType): Config {
+  if (type === "anima") {
+    return {
+      transformer_path: "",
+      vae_path: "",
+      qwen3: { ...EMPTY_TEXT_ENCODER },
+      t5_tokenizer_dir: "",
+      flow: { ...ANIMA_FLOW_DEFAULTS },
+    };
+  }
   if (type === "flux1") {
     return {
       variant: "dev",
@@ -295,12 +313,22 @@ function isTextEncoderTrainingEnabled(config: Config): boolean {
   return Boolean(config.text_encoder_1?.train || config.text_encoder_2?.train);
 }
 
+function isCaptionProcessingEnabled(config: Config): boolean {
+  const processing = config.caption_processing;
+  return Boolean(processing?.shuffle_tags || (processing?.dropout_rate ?? 0) > 0);
+}
+
+/** Cached text embeddings are impossible when encoders or captions change per step. */
+function isTextCacheUnavailable(config: Config): boolean {
+  return isTextEncoderTrainingEnabled(config) || isCaptionProcessingEnabled(config);
+}
+
 function sanitizeTrainConfig(next: Config, datasets?: Dataset[]): Config {
   let cleaned = stripInlineSamplingFields(next);
-  if (cleaned.clip_skip == null && !isFluxModelType(cleaned.model_type)) {
+  if (cleaned.clip_skip == null && (cleaned.model_type ?? "sdxl") === "sdxl") {
     cleaned = { ...cleaned, clip_skip: 2 };
   }
-  if (isTextEncoderTrainingEnabled(cleaned)) {
+  if (isTextCacheUnavailable(cleaned)) {
     cleaned = {
       ...cleaned,
       cache_text_encoder_outputs: false,
@@ -347,20 +375,28 @@ export default function TrainConfigForm({
 }: TrainConfigFormProps) {
   const concepts: Config[] = config.concepts ?? [];
   const modelType: ModelType = (config.model_type as ModelType | undefined) ?? "sdxl";
-  const isFlux = modelType !== "sdxl";
+  const isFlux = isFluxModelType(modelType);
+  const isAnima = modelType === "anima";
+  /** Flow-matching DiT families: local component files, bfloat16, no CLIP skip / SNR / noise offset. */
+  const isDit = modelType !== "sdxl";
   const fluxKey = modelType === "flux1" ? "flux1" : "flux2_klein";
   const fluxConfig: Config = (isFlux ? config[fluxKey] : undefined) ?? {};
+  const animaConfig: Config = (isAnima ? config.anima : undefined) ?? {};
   const targetParts = (
-    modelType === "flux2_klein" ? ["unet", "text_encoder_1"] : ["unet", "text_encoder_1", "text_encoder_2"]
+    isAnima
+      ? ["unet"]
+      : modelType === "flux2_klein"
+        ? ["unet", "text_encoder_1"]
+        : ["unet", "text_encoder_1", "text_encoder_2"]
   ) as readonly ("unet" | "text_encoder_1" | "text_encoder_2")[];
-  const partLabels: Record<string, string> = isFlux
+  const partLabels: Record<string, string> = isDit
     ? {
         unet: "unet (transformer)",
         text_encoder_1: modelType === "flux1" ? "text_encoder_1 (CLIP-L)" : "text_encoder_1 (Qwen3)",
         text_encoder_2: "text_encoder_2 (T5-XXL)",
       }
     : { unet: "unet", text_encoder_1: "text_encoder_1", text_encoder_2: "text_encoder_2" };
-  const defaultPartDtype = isFlux ? "bfloat16" : "float16";
+  const defaultPartDtype = isDit ? "bfloat16" : "float16";
   const { data: datasets, isLoading: datasetsLoading } = useSWR("/datasets", () => datasetsApi.list());
   const baseModelWarning = useMemo(
     () => getBaseModelPathFormatIssue(String(config.base_model_name ?? "")),
@@ -397,40 +433,39 @@ export default function TrainConfigForm({
   function setModelType(next: ModelType) {
     if (next === modelType) return;
     const updated: Config = { ...config, model_type: next };
-    if (isFluxModelType(next)) {
-      const key = next === "flux1" ? "flux1" : "flux2_klein";
-      updated[key] = config[key] ?? defaultFluxSection(next);
-      updated.mixed_precision = "bfloat16";
-      for (const part of ["unet", "text_encoder_1", "text_encoder_2"] as const) {
-        updated[part] = { ...(config[part] ?? {}), weight_dtype: "bfloat16" };
-      }
-      if (next === "flux2_klein") {
-        updated.text_encoder_2 = { ...updated.text_encoder_2, train: false };
-      }
-      if (!isFluxModelType(config.model_type) && (config.unet?.learning_rate ?? 0.00005) === 0.00005) {
-        updated.unet = { ...updated.unet, learning_rate: 0.0001 };
-      }
+    const toDit = next !== "sdxl";
+    const dtype = toDit ? "bfloat16" : "float16";
+    updated.mixed_precision = dtype;
+    for (const part of ["unet", "text_encoder_1", "text_encoder_2"] as const) {
+      updated[part] = { ...(config[part] ?? {}), weight_dtype: dtype };
+    }
+    // Replace the learning rate only while it is still the previous family's default.
+    if ((config.unet?.learning_rate ?? DEFAULT_UNET_LR[modelType]) === DEFAULT_UNET_LR[modelType]) {
+      updated.unet = { ...updated.unet, learning_rate: DEFAULT_UNET_LR[next] };
+    }
+    if (toDit) {
+      updated[next] = config[next] ?? defaultModelSection(next);
       delete updated.clip_skip;
-    } else {
-      updated.mixed_precision = "float16";
-      for (const part of ["unet", "text_encoder_1", "text_encoder_2"] as const) {
-        updated[part] = { ...(config[part] ?? {}), weight_dtype: "float16" };
-      }
-      if (isFluxModelType(config.model_type) && config.unet?.learning_rate === 0.0001) {
-        updated.unet = { ...updated.unet, learning_rate: 0.00005 };
-      }
+    }
+    if (next === "flux2_klein" || next === "anima") {
+      updated.text_encoder_2 = { ...updated.text_encoder_2, train: false };
+    }
+    if (next === "anima") {
+      updated.unet = { ...updated.unet, train: true };
+      updated.text_encoder_1 = { ...updated.text_encoder_1, train: false };
     }
     emit(updated);
   }
 
-  function setFlux(path: string[], value: unknown) {
-    const section: Config = { ...(config[fluxKey] ?? defaultFluxSection(modelType)) };
+  /** Set a value in the current model's own section (``flux1`` / ``flux2_klein`` / ``anima``). */
+  function setSection(path: string[], value: unknown) {
+    const section: Config = { ...(config[modelType] ?? defaultModelSection(modelType)) };
     if (path.length === 1) {
       section[path[0]] = value;
     } else {
       section[path[0]] = { ...(section[path[0]] ?? {}), [path[1]]: value };
     }
-    emit({ ...config, [fluxKey]: section });
+    emit({ ...config, [modelType]: section });
   }
 
   function setOptimizerType(type: OptimizerType) {
@@ -501,7 +536,9 @@ export default function TrainConfigForm({
   const checkpointingEnabled = config.checkpointing_enabled ?? true;
   const cacheLatentsEnabled = config.cache_latents ?? true;
   const textEncoderTrainingEnabled = isTextEncoderTrainingEnabled(config);
-  const cacheTextEncoderEnabled = textEncoderTrainingEnabled
+  const captionProcessingEnabled = isCaptionProcessingEnabled(config);
+  const textCacheUnavailable = textEncoderTrainingEnabled || captionProcessingEnabled;
+  const cacheTextEncoderEnabled = textCacheUnavailable
     ? false
     : (config.cache_text_encoder_outputs ?? true);
 
@@ -537,7 +574,7 @@ export default function TrainConfigForm({
             options={MODEL_TYPE_OPTIONS}
             paramKey="model_type"
           />
-          {!isFlux && (
+          {!isDit && (
             <PathInput
               label="Base Model"
               value={config.base_model_name ?? ""}
@@ -569,7 +606,7 @@ export default function TrainConfigForm({
               <PathInput
                 label="Transformer"
                 value={fluxConfig.transformer_path ?? ""}
-                onChange={(v) => setFlux(["transformer_path"], v)}
+                onChange={(v) => setSection(["transformer_path"], v)}
                 kind="model"
                 pickerTitle="Select transformer .safetensors"
                 {...trainHint(`${fluxKey}.transformer_path`)}
@@ -577,7 +614,7 @@ export default function TrainConfigForm({
               <PathInput
                 label="VAE"
                 value={fluxConfig.vae_path ?? ""}
-                onChange={(v) => setFlux(["vae_path"], v)}
+                onChange={(v) => setSection(["vae_path"], v)}
                 kind="model"
                 pickerTitle="Select VAE .safetensors"
                 {...trainHint(`${fluxKey}.vae_path`)}
@@ -593,7 +630,7 @@ export default function TrainConfigForm({
                   <PathInput
                     label={`${title} Weights`}
                     value={fluxConfig[field]?.weights_path ?? ""}
-                    onChange={(v) => setFlux([field, "weights_path"], v)}
+                    onChange={(v) => setSection([field, "weights_path"], v)}
                     kind="model"
                     pickerTitle={`Select ${title} .safetensors`}
                     {...trainHint(`${metaPrefix}.weights_path`)}
@@ -601,7 +638,7 @@ export default function TrainConfigForm({
                   <PathInput
                     label={`${title} Tokenizer Folder`}
                     value={fluxConfig[field]?.tokenizer_dir ?? ""}
-                    onChange={(v) => setFlux([field, "tokenizer_dir"], v)}
+                    onChange={(v) => setSection([field, "tokenizer_dir"], v)}
                     kind="directory"
                     pickerTitle={`Select ${title} tokenizer folder (with config.json)`}
                     {...trainHint(`${metaPrefix}.tokenizer_dir`)}
@@ -614,7 +651,7 @@ export default function TrainConfigForm({
                 <SelectInput
                   label="Variant"
                   value={fluxConfig.variant ?? "dev"}
-                  onChange={(v) => setFlux(["variant"], v)}
+                  onChange={(v) => setSection(["variant"], v)}
                   options={[
                     { value: "dev", label: "dev" },
                     { value: "schnell", label: "schnell" },
@@ -625,7 +662,7 @@ export default function TrainConfigForm({
               <SelectInput
                 label="Quantization"
                 value={fluxConfig.quantization ?? "fp8"}
-                onChange={(v) => setFlux(["quantization"], v)}
+                onChange={(v) => setSection(["quantization"], v)}
                 options={QUANTIZATION_OPTIONS}
                 paramKey={`${fluxKey}.quantization`}
               />
@@ -634,14 +671,14 @@ export default function TrainConfigForm({
               <SelectInput
                 label="Timestep Distribution"
                 value={fluxConfig.flow?.timestep_distribution ?? "logit_normal"}
-                onChange={(v) => setFlux(["flow", "timestep_distribution"], v)}
+                onChange={(v) => setSection(["flow", "timestep_distribution"], v)}
                 options={TIMESTEP_DISTRIBUTION_OPTIONS}
                 paramKey={`${fluxKey}.flow.timestep_distribution`}
               />
               <NumberInput
                 label="Timestep Shift"
                 value={fluxConfig.flow?.timestep_shift ?? 3.0}
-                onChange={(v) => setFlux(["flow", "timestep_shift"], v ?? 3.0)}
+                onChange={(v) => setSection(["flow", "timestep_shift"], v ?? 3.0)}
                 min={0.1}
                 step={0.1}
                 placeholder="3.0"
@@ -650,7 +687,7 @@ export default function TrainConfigForm({
               <NumberInput
                 label="Guidance Scale"
                 value={fluxConfig.flow?.guidance_scale ?? 1.0}
-                onChange={(v) => setFlux(["flow", "guidance_scale"], v ?? 1.0)}
+                onChange={(v) => setSection(["flow", "guidance_scale"], v ?? 1.0)}
                 min={0.1}
                 step={0.1}
                 placeholder="1.0"
@@ -660,6 +697,77 @@ export default function TrainConfigForm({
             <p className="text-xs text-muted">
               Flux training requires bfloat16 mixed precision. Text encoders are quantized to fp8 whenever quantization
               is not &quot;none&quot;.
+            </p>
+          </div>
+        )}
+        {isAnima && (
+          <div className="space-y-4 rounded-lg border border-border p-4 bg-bg">
+            <div className="text-xs font-medium text-muted">
+              Anima model files (ComfyUI single files; nothing is downloaded)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <PathInput
+                label="Diffusion Model"
+                value={animaConfig.transformer_path ?? ""}
+                onChange={(v) => setSection(["transformer_path"], v)}
+                kind="model"
+                pickerTitle="Select Anima diffusion model .safetensors"
+                {...trainHint("anima.transformer_path")}
+              />
+              <PathInput
+                label="VAE"
+                value={animaConfig.vae_path ?? ""}
+                onChange={(v) => setSection(["vae_path"], v)}
+                kind="model"
+                pickerTitle="Select qwen_image_vae.safetensors"
+                {...trainHint("anima.vae_path")}
+              />
+              <PathInput
+                label="Qwen3 Weights"
+                value={animaConfig.qwen3?.weights_path ?? ""}
+                onChange={(v) => setSection(["qwen3", "weights_path"], v)}
+                kind="model"
+                pickerTitle="Select qwen_3_06b_base.safetensors"
+                {...trainHint("anima.qwen3.weights_path")}
+              />
+              <PathInput
+                label="Qwen3 Tokenizer Folder"
+                value={animaConfig.qwen3?.tokenizer_dir ?? ""}
+                onChange={(v) => setSection(["qwen3", "tokenizer_dir"], v)}
+                kind="directory"
+                pickerTitle="Select Qwen tokenizer folder (e.g. ComfyUI qwen25_tokenizer)"
+                {...trainHint("anima.qwen3.tokenizer_dir")}
+              />
+              <PathInput
+                label="T5 Tokenizer Folder"
+                value={animaConfig.t5_tokenizer_dir ?? ""}
+                onChange={(v) => setSection(["t5_tokenizer_dir"], v)}
+                kind="directory"
+                pickerTitle="Select T5 tokenizer folder (e.g. ComfyUI t5_tokenizer)"
+                {...trainHint("anima.t5_tokenizer_dir")}
+              />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-border">
+              <SelectInput
+                label="Timestep Distribution"
+                value={animaConfig.flow?.timestep_distribution ?? "logit_normal"}
+                onChange={(v) => setSection(["flow", "timestep_distribution"], v)}
+                options={TIMESTEP_DISTRIBUTION_OPTIONS}
+                paramKey="anima.flow.timestep_distribution"
+              />
+              <NumberInput
+                label="Timestep Shift"
+                value={animaConfig.flow?.timestep_shift ?? 1.0}
+                onChange={(v) => setSection(["flow", "timestep_shift"], v ?? 1.0)}
+                min={0.1}
+                step={0.1}
+                placeholder="1.0"
+                paramKey="anima.flow.timestep_shift"
+              />
+            </div>
+            <p className="text-xs text-muted">
+              Only the diffusion transformer is trained, in bfloat16. Image sides must not exceed 1920px. Anima weights
+              are under a non-commercial license that also covers LoRAs.
             </p>
           </div>
         )}
@@ -694,6 +802,12 @@ export default function TrainConfigForm({
             { value: "pt", label: "pt" },
           ]}
         />
+      </section>
+
+      {/* Presets */}
+      <section className={sectionClass}>
+        <div className={sectionTitleClass}>Preset by LoRA Type</div>
+        <TrainingPresets config={config} onApply={emit} />
       </section>
 
       {/* LoRA */}
@@ -759,6 +873,7 @@ export default function TrainConfigForm({
                         type="checkbox"
                         className="w-4 h-4 accent-accent"
                         checked={isTraining}
+                        disabled={isAnima}
                         onChange={(e) => setNested(part, "train", e.target.checked)}
                       />
                       {trainHints.hint && (
@@ -790,7 +905,7 @@ export default function TrainConfigForm({
                         <input
                           type="number"
                           className="rounded-lg bg-bg border border-border px-2 py-1 text-xs text-text focus:outline-none focus:border-accent w-28"
-                          value={config[part]?.learning_rate ?? (isFlux && part === "unet" ? 0.0001 : 0.00005)}
+                          value={config[part]?.learning_rate ?? (part === "unet" ? DEFAULT_UNET_LR[modelType] : 0.00005)}
                           min={0}
                           step={0.00001}
                           placeholder="0.00005"
@@ -813,7 +928,7 @@ export default function TrainConfigForm({
             </tbody>
           </table>
         </div>
-        {!isFlux && (
+        {!isDit && (
           <>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-2 border-t border-border">
           <NumberInput
@@ -862,7 +977,7 @@ export default function TrainConfigForm({
             placeholder="0"
             paramKey="lr_warmup_steps"
           />
-          {!isFlux && (
+          {!isDit && (
             <NumberInput
               label="Min SNR Gamma"
               value={config.min_snr_gamma}
@@ -873,7 +988,7 @@ export default function TrainConfigForm({
               paramKey="min_snr_gamma"
             />
           )}
-          {!isFlux && (
+          {!isDit && (
             <NumberInput
               label="Noise Offset"
               value={config.noise_offset}
@@ -1130,6 +1245,50 @@ export default function TrainConfigForm({
         </div>
       </section>
 
+      {/* Caption processing */}
+      <section className={sectionClass}>
+        <div className={sectionTitleClass}>Caption Processing</div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
+          <div className="flex items-center pb-1">
+            <CheckboxInput
+              label="Shuffle Tags"
+              checked={config.caption_processing?.shuffle_tags ?? false}
+              onChange={(v) => setNested("caption_processing", "shuffle_tags", v)}
+              paramKey="caption_processing.shuffle_tags"
+            />
+          </div>
+          <NumberInput
+            label="Keep Tokens"
+            value={config.caption_processing?.keep_tokens ?? 0}
+            onChange={(v) => setNested("caption_processing", "keep_tokens", v ?? 0)}
+            min={0}
+            step={1}
+            placeholder="0"
+            paramKey="caption_processing.keep_tokens"
+          />
+          <NumberInput
+            label="Caption Dropout"
+            value={config.caption_processing?.dropout_rate ?? 0}
+            onChange={(v) => setNested("caption_processing", "dropout_rate", v ?? 0)}
+            min={0}
+            max={1}
+            step={0.01}
+            placeholder="0"
+            paramKey="caption_processing.dropout_rate"
+          />
+        </div>
+        <p className="text-xs text-muted">
+          Tags are the comma-separated parts of a caption; trigger words come first and count toward Keep Tokens.
+          Shuffling or dropout turns off the text encoder output cache.
+        </p>
+        {isFlux && captionProcessingEnabled && (
+          <p className="text-xs text-warning">
+            Without the cache the Flux text encoders stay on the GPU during training; this may not fit in VRAM (nf4
+            quantization uses less).
+          </p>
+        )}
+      </section>
+
       {/* Optimization */}
       <section className={sectionClass}>
         <div className={sectionTitleClass}>Optimization</div>
@@ -1199,7 +1358,7 @@ export default function TrainConfigForm({
               label="Cache Text Encoder Outputs (RAM)"
               checked={cacheTextEncoderEnabled}
               onChange={(v) => set("cache_text_encoder_outputs", v)}
-              disabled={textEncoderTrainingEnabled}
+              disabled={textCacheUnavailable}
               paramKey="cache_text_encoder_outputs"
             />
             <div className="space-y-1">
@@ -1222,14 +1381,15 @@ export default function TrainConfigForm({
                 disabled={!cacheTextEncoderEnabled}
                 paramKey="cache_text_encoder_outputs_to_disk"
               />
-              {!cacheTextEncoderEnabled && !textEncoderTrainingEnabled && (
+              {!cacheTextEncoderEnabled && !textCacheUnavailable && (
                 <p className="text-xs text-muted">Requires RAM caching to be enabled.</p>
               )}
             </div>
           </div>
-          {textEncoderTrainingEnabled && (
+          {textCacheUnavailable && (
             <p className="text-xs text-muted mt-1">
-              Text encoder output caching is disabled while training text encoders.
+              Text encoder output caching is disabled while{" "}
+              {textEncoderTrainingEnabled ? "training text encoders" : "caption processing is enabled"}.
             </p>
           )}
         </div>

@@ -196,8 +196,8 @@ class BaseLoRATrainer(ABC):
         optimizer = build_optimizer(param_groups, config)
         self._optimizer = optimizer
         self._device = device
-        cache_mode = config.cache_latents or config.cache_text_encoder_outputs
-        train_dataset = self._build_dataset(config, cache_mode=cache_mode)
+        # Text caches are keyed by caption, so only cached latents let the dataset skip pixels.
+        train_dataset = self._build_dataset(config, cache_mode=config.cache_latents)
         dataloader = self._build_dataloader(config, train_dataset)
 
         num_update_steps_per_epoch = math.ceil(len(dataloader) / config.gradient_accumulation_steps)
@@ -269,19 +269,25 @@ class BaseLoRATrainer(ABC):
 
         from diffusers.optimization import get_scheduler
 
+        # Stepped once per optimizer step, so both counts are in optimizer steps.
         lr_scheduler = get_scheduler(
             config.lr_scheduler.value,
             optimizer=optimizer,
-            num_warmup_steps=config.lr_warmup_steps * config.gradient_accumulation_steps,
-            num_training_steps=total_steps * config.gradient_accumulation_steps,
+            num_warmup_steps=config.lr_warmup_steps,
+            num_training_steps=total_steps,
         )
         if resume_state is not None:
             optimizer.load_state_dict(resume_state.optimizer_state_dict)
             lr_scheduler.load_state_dict(resume_state.lr_scheduler_state_dict)
+            # Both state dicts restore the LR as saved; recompute it from the current
+            # schedule so older checkpoints don't run one step on a stale value.
+            for group, base_lr, lr_lambda in zip(
+                optimizer.param_groups, lr_scheduler.base_lrs, lr_scheduler.lr_lambdas
+            ):
+                group["lr"] = base_lr * lr_lambda(lr_scheduler.last_epoch)
             if grad_scaler is not None and resume_state.grad_scaler_state_dict is not None:
                 grad_scaler.load_state_dict(resume_state.grad_scaler_state_dict)
             self._progress.global_step = resume_state.global_step
-            self._progress.epoch_step = resume_state.epoch_step
 
         try:
             for epoch in range(start_epoch, config.epochs):
@@ -300,19 +306,26 @@ class BaseLoRATrainer(ABC):
                     and resume_state.epoch_step > 0
                 ):
                     skip_batches = resume_state.epoch_step * config.gradient_accumulation_steps
+                    # next_epoch() zeroed it; later checkpoints must count the skipped steps.
+                    self._progress.epoch_step = resume_state.epoch_step
 
                 for step, batch in enumerate(dataloader):
                     if step < skip_batches:
                         continue
 
-                    loss = self._compute_loss(batch, ctx) / config.gradient_accumulation_steps
+                    # The epoch's last group may be short: average over what it holds.
+                    accumulation = config.gradient_accumulation_steps
+                    group_start = step - step % accumulation
+                    group_size = min(accumulation, len(dataloader) - group_start)
+
+                    loss = self._compute_loss(batch, ctx) / group_size
                     if grad_scaler is not None:
                         grad_scaler.scale(loss).backward()
                     else:
                         loss.backward()
                     accumulated_loss += loss.item()
 
-                    if (step + 1) % config.gradient_accumulation_steps == 0:
+                    if step + 1 == group_start + group_size:
                         if grad_scaler is not None:
                             grad_scaler.unscale_(optimizer)
                         torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)

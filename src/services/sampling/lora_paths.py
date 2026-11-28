@@ -38,15 +38,19 @@ def validate_sample_prompts(config: SamplingConfig) -> None:
         raise SamplingPromptsNotConfiguredError()
 
 
-def _is_flux_lora_file(path: Path) -> bool:
-    """Flux LoRAs use diffusers keys (``transformer.*``); the sampler only supports SDXL (kohya keys)."""
+# Flux LoRAs use diffusers keys, Anima ones the original DiT names.
+_UNSUPPORTED_KEY_PREFIXES = ("transformer.", "diffusion_model.blocks.")
+
+
+def _is_dit_lora_file(path: Path) -> bool:
+    """Whether the file is a Flux or Anima LoRA; the sampler only supports SDXL (kohya keys)."""
     if path.suffix.lower() != ".safetensors":
         return False
     try:
         from safetensors import safe_open
 
         with safe_open(str(path), framework="pt") as handle:
-            return any(key.startswith("transformer.") for key in handle.keys())
+            return any(key.startswith(_UNSUPPORTED_KEY_PREFIXES) for key in handle.keys())
     except Exception:
         return False
 
@@ -56,9 +60,9 @@ def validate_lora_paths(lora_paths: list[str]) -> None:
         path = resolve_config_lora_file(lora_path)
         if not path.is_file():
             raise SamplingLoRAPathNotFoundError(lora_path)
-        if _is_flux_lora_file(path):
+        if _is_dit_lora_file(path):
             raise RunnableValidationError(
-                f"{lora_path} is a Flux LoRA; sampling is currently supported for SDXL LoRAs only"
+                f"{lora_path} is a Flux or Anima LoRA; sampling is currently supported for SDXL LoRAs only"
             )
 
 

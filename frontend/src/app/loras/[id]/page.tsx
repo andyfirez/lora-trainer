@@ -134,8 +134,8 @@ export default function LoraDetailPage({ params }: Props) {
     if (!lora?.config_yaml) return;
     try {
       const parsed = yamlParse(lora.config_yaml) as Record<string, unknown>;
-      const isFlux = parsed.model_type === "flux1" || parsed.model_type === "flux2_klein";
-      const issue = isFlux ? null : await validateBaseModelPath(String(parsed.base_model_name ?? ""));
+      const usesModelFiles = (parsed.model_type ?? "sdxl") !== "sdxl";
+      const issue = usesModelFiles ? null : await validateBaseModelPath(String(parsed.base_model_name ?? ""));
       if (issue) {
         alert(issue);
         return;

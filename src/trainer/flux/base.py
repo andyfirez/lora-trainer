@@ -1,4 +1,4 @@
-"""Shared trainer logic for Flux.1 and FLUX.2 Klein (flow-matching DiT, cached embeddings)."""
+"""Shared trainer logic for flow-matching DiT families (Flux.1, FLUX.2 Klein, Anima)."""
 
 from __future__ import annotations
 
@@ -84,6 +84,10 @@ class FluxBaseTrainer(BaseLoRATrainer):
     def _flow_loss(self, latents: Tensor, text: tuple[Tensor, ...], ctx: TrainContext) -> Tensor:
         """Flow-matching loss for raw (unscaled) VAE latents ``[B, C, H, W]``."""
 
+    def _encode_latents(self, vae: nn.Module, pixels: Tensor) -> Tensor:
+        """Raw ``[B, C, h, w]`` latents for ``[B, 3, H, W]`` pixels in [-1, 1]."""
+        return vae.encode(pixels).latent_dist.sample()
+
     # ------------------------------------------------------------------------ setup
 
     def _trained_text_parts(self) -> dict[str, nn.Module]:
@@ -104,7 +108,7 @@ class FluxBaseTrainer(BaseLoRATrainer):
         log = ctx.log
         device = ctx.device
         if ctx.weight_dtype != torch.bfloat16:
-            raise ValueError("Flux training requires mixed_precision=bfloat16")
+            raise ValueError(f"{self._model_label} training requires mixed_precision=bfloat16")
 
         log.info(
             "Loading %s components (quantization=%s)", self._model_label, self._quantization.value
@@ -206,6 +210,7 @@ class FluxBaseTrainer(BaseLoRATrainer):
                 ctx.device,
                 config.cache_latents_to_disk,
                 tag=self._tag,
+                encode=self._encode_latents,
                 on_progress=on_progress,
                 log=log,
             )
@@ -245,7 +250,7 @@ class FluxBaseTrainer(BaseLoRATrainer):
                 [_PIXEL_TRANSFORM(Image.open(p).convert("RGB")) for p in batch["image_path"]]
             )
         with torch.no_grad():
-            latents = self._vae.encode(pixels.to(device, dtype=vae_dtype)).latent_dist.sample()
+            latents = self._encode_latents(self._vae, pixels.to(device, dtype=vae_dtype))
         return latents.float()
 
     def _batch_text(self, batch: dict, ctx: TrainContext) -> tuple[Tensor, ...]:

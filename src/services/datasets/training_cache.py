@@ -2,9 +2,8 @@
 
 from pathlib import Path
 
+from src.services.datasets.cache_files import CacheKind, delete_caches
 from src.services.datasets.preprocess import prepared_dir_path, resolve_prepared_path
-
-_TE_NPZ_SUFFIX = "_te.npz"
 
 
 def invalidate_te_cache_for_image(
@@ -18,8 +17,4 @@ def invalidate_te_cache_for_image(
     prepared_path = resolve_prepared_path(prepared_dir, filename)
     if prepared_path is None:
         return
-    cache_path = prepared_dir / f"{prepared_path.stem}{_TE_NPZ_SUFFIX}"
-    try:
-        cache_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    delete_caches(prepared_dir, prepared_path.stem, CacheKind.TEXT)

@@ -1,4 +1,4 @@
-"""SDXL LoRA training configuration — Pydantic model, serialized as YAML.
+"""LoRA training configuration — Pydantic model, serialized as YAML.
 
 Persisted YAML omits runtime-only fields:
 - Concept ``image_dir`` / ``prepared_dir`` are populated by ``resolve_concepts`` and
@@ -36,10 +36,16 @@ class ModelType(StrEnum):
     SDXL = "sdxl"
     FLUX1 = "flux1"
     FLUX2_KLEIN = "flux2_klein"
+    ANIMA = "anima"
 
     @property
     def is_flux(self) -> bool:
         return self in (ModelType.FLUX1, ModelType.FLUX2_KLEIN)
+
+    @property
+    def is_flow_dit(self) -> bool:
+        """Flow-matching DiT families: local component files and bfloat16 training."""
+        return self != ModelType.SDXL
 
 
 class Flux1Variant(StrEnum):
@@ -138,6 +144,23 @@ class ConceptConfig(BaseModel):
     repeats: int = Field(default=3, ge=1)
 
 
+class CaptionProcessingConfig(BaseModel):
+    """Per-step caption augmentation. Tags are the comma-separated parts of a caption.
+
+    ``keep_tokens`` counts from the start of the final caption, so prepended trigger words
+    are included in it.
+    """
+
+    shuffle_tags: bool = False
+    keep_tokens: int = Field(default=0, ge=0)
+    dropout_rate: float = Field(default=0.0, ge=0.0, le=1.0)
+
+    @property
+    def enabled(self) -> bool:
+        """Whether captions change between steps (``keep_tokens`` alone changes nothing)."""
+        return self.shuffle_tags or self.dropout_rate > 0
+
+
 class ModelPartConfig(BaseModel):
     train: bool = True
     weight_dtype: WeightDtype = WeightDtype.FLOAT_16
@@ -196,14 +219,35 @@ class Flux2KleinConfig(BaseModel):
     flow: FluxFlowConfig = Field(default_factory=FluxFlowConfig)
 
 
+class AnimaFlowConfig(FluxFlowConfig):
+    """Shift 1.0 with logit-normal timesteps is the "sigmoid" sampling of Anima trainers."""
+
+    timestep_shift: float = Field(default=1.0, gt=0.0)
+
+
+class AnimaConfig(BaseModel):
+    """Anima model files (ComfyUI single files) and flow settings.
+
+    Only the diffusion transformer (``unet``) is trained. Its file also holds the LLM
+    adapter; the T5 tokenizer is needed without any T5 weights.
+    """
+
+    transformer_path: str = ""
+    vae_path: str = ""
+    qwen3: TextEncoderFiles = Field(default_factory=TextEncoderFiles)
+    t5_tokenizer_dir: str = ""
+    flow: AnimaFlowConfig = Field(default_factory=AnimaFlowConfig)
+
+
 class TrainConfig(BaseModel):
     """SDXL LoRA training configuration. Serialized to/from YAML."""
 
     # Model
     model_type: ModelType = ModelType.SDXL
-    base_model_name: str = ""  # SDXL checkpoint; Flux models use the ``flux1`` / ``flux2_klein`` sections
+    base_model_name: str = ""  # SDXL checkpoint; other models use their own section
     flux1: Optional[Flux1Config] = None
     flux2_klein: Optional[Flux2KleinConfig] = None
+    anima: Optional[AnimaConfig] = None
     output_dir: str = ""
     lora_name: str = "lora"
     output_format: OutputFormat = OutputFormat.SAFETENSORS
@@ -223,6 +267,8 @@ class TrainConfig(BaseModel):
     text_encoder_2: ModelPartConfig = Field(
         default_factory=lambda: ModelPartConfig(train=False, weight_dtype=WeightDtype.FLOAT_16, learning_rate=5e-5)
     )
+
+    caption_processing: CaptionProcessingConfig = Field(default_factory=CaptionProcessingConfig)
 
     # Training hyperparameters
     epochs: int = Field(default=30, ge=1)
@@ -393,7 +439,7 @@ class TrainConfig(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def apply_flux_part_defaults(cls, data: Any) -> Any:
-        """Flux parts default to bfloat16 weights (fp16 overflows in the Flux transformer)."""
+        """Flow DiT parts default to bfloat16 weights (fp16 overflows in these transformers)."""
         if not isinstance(data, dict):
             return data
         raw_type = data.get("model_type", ModelType.SDXL)
@@ -401,7 +447,7 @@ class TrainConfig(BaseModel):
             model_type = ModelType(raw_type)
         except ValueError:
             return data
-        if not model_type.is_flux:
+        if not model_type.is_flow_dit:
             return data
         patched = dict(data)
         if patched.get("mixed_precision") is None:
@@ -415,31 +461,36 @@ class TrainConfig(BaseModel):
         for part in ("unet",):
             part_data = patched[part]
             if isinstance(part_data, dict) and "learning_rate" not in part_data:
-                patched[part] = {**part_data, "learning_rate": 1e-4}
+                default_lr = 3e-4 if model_type == ModelType.ANIMA else 1e-4
+                patched[part] = {**part_data, "learning_rate": default_lr}
         return patched
 
     @model_validator(mode="after")
     def normalize_model_sections(self) -> Self:
         """Keep only the config section matching ``model_type`` (creating defaults if missing)."""
-        if self.model_type == ModelType.FLUX1:
-            if self.flux1 is None:
-                self.flux1 = Flux1Config()
-            self.flux2_klein = None
-        elif self.model_type == ModelType.FLUX2_KLEIN:
-            if self.flux2_klein is None:
-                self.flux2_klein = Flux2KleinConfig()
-            self.flux1 = None
-        else:
-            self.flux1 = None
-            self.flux2_klein = None
+        sections: dict[ModelType, tuple[str, type[BaseModel]]] = {
+            ModelType.FLUX1: ("flux1", Flux1Config),
+            ModelType.FLUX2_KLEIN: ("flux2_klein", Flux2KleinConfig),
+            ModelType.ANIMA: ("anima", AnimaConfig),
+        }
+        for model_type, (name, factory) in sections.items():
+            if model_type != self.model_type:
+                setattr(self, name, None)
+            elif getattr(self, name) is None:
+                setattr(self, name, factory())
         if self.model_type == ModelType.FLUX2_KLEIN:
             # Klein has a single text encoder (Qwen3 = text_encoder_1).
+            self.text_encoder_2 = self.text_encoder_2.model_copy(update={"train": False})
+        if self.model_type == ModelType.ANIMA:
+            self.unet = self.unet.model_copy(update={"train": True})
+            self.text_encoder_1 = self.text_encoder_1.model_copy(update={"train": False})
             self.text_encoder_2 = self.text_encoder_2.model_copy(update={"train": False})
         return self
 
     @model_validator(mode="after")
     def sync_te_cache_with_training(self) -> Self:
-        if self.text_encoder_1.train or self.text_encoder_2.train:
+        """Cached text embeddings are impossible when encoders or captions change per step."""
+        if self.text_encoder_1.train or self.text_encoder_2.train or self.caption_processing.enabled:
             self.cache_text_encoder_outputs = False
             self.cache_text_encoder_outputs_to_disk = False
         return self
@@ -465,12 +516,14 @@ class TrainConfig(BaseModel):
             return self.flux1.transformer_path or "unknown"
         if self.model_type == ModelType.FLUX2_KLEIN and self.flux2_klein is not None:
             return self.flux2_klein.transformer_path or "unknown"
+        if self.model_type == ModelType.ANIMA and self.anima is not None:
+            return self.anima.transformer_path or "unknown"
         return self.base_model_name or "unknown"
 
     def validate_model_files(self) -> None:
         """Raise ``ValueError`` when required local model files for ``model_type`` are missing."""
         if self.model_type == ModelType.SDXL:
             return
-        from src.trainer.flux.model_files import validate_flux_model_files
+        from src.trainer.flux.model_files import validate_model_files
 
-        validate_flux_model_files(self)
+        validate_model_files(self)

@@ -7,6 +7,7 @@ from typing import Optional, Sequence
 
 from PIL import Image
 
+from src.services.datasets.cache_files import CacheKind, parse_cache_name
 from src.db.repositories.dataset_image_crop_repo import DatasetImageCropRepository
 from src.db.repositories.dataset_repo import DatasetRepository
 from src.db.tables.dataset import Dataset
@@ -505,7 +506,7 @@ class DatasetsService:
             if path.suffix.lower() in IMAGE_EXTENSIONS:
                 path.unlink(missing_ok=True)
                 invalidate_latent_cache_for_prepared(path)
-            elif path.name.endswith("_sdxl.npz"):
+            elif (cache := parse_cache_name(path.name)) is not None and cache.kind == CacheKind.LATENT:
                 path.unlink(missing_ok=True)
         crops = await self._crop_repo.list_by_dataset(dataset.id)  # type: ignore[arg-type]
         now = datetime.now(timezone.utc)

@@ -73,9 +73,9 @@ function NewLoraPageContent() {
         }
       }
     }
-    const isFlux = parsed.model_type === "flux1" || parsed.model_type === "flux2_klein";
+    const usesModelFiles = (parsed.model_type ?? "sdxl") !== "sdxl";
     // Flux model files are validated by the backend on create/enqueue.
-    const baseModelIssue = isFlux ? null : await validateBaseModelPath(String(parsed.base_model_name ?? ""));
+    const baseModelIssue = usesModelFiles ? null : await validateBaseModelPath(String(parsed.base_model_name ?? ""));
     if (baseModelIssue) {
       setError(baseModelIssue);
       return;
@@ -97,7 +97,7 @@ function NewLoraPageContent() {
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <PageHeader title="New LoRA" description="Configure and start a new LoRA training run (SDXL, Flux.1, FLUX.2 Klein)" />
+      <PageHeader title="New LoRA" description="Configure and start a new LoRA training run (SDXL, Flux.1, FLUX.2 Klein, Anima)" />
 
       <div className="flex flex-col gap-4">
         {error && (

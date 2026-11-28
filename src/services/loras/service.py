@@ -143,7 +143,7 @@ class LoraService:
 
     async def _validate_config(self, config: TrainConfig) -> None:
         try:
-            if config.model_type.is_flux:
+            if config.model_type.is_flow_dit:
                 config.validate_model_files()
             else:
                 if not config.base_model_name:

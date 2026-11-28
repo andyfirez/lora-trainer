@@ -44,7 +44,7 @@ def test_sampler_rejects_flux_lora(tmp_path, storage_roots):
     lora_dir = storage_roots["lora"]
     flux_file = lora_dir / "flux.safetensors"
     save_file({"transformer.x.lora_A.weight": torch.zeros(1)}, str(flux_file))
-    with pytest.raises(RunnableValidationError, match="Flux LoRA"):
+    with pytest.raises(RunnableValidationError, match="Flux or Anima LoRA"):
         validate_lora_paths([str(flux_file)])
 
     sdxl_file = lora_dir / "sdxl.safetensors"

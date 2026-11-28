@@ -1,7 +1,7 @@
 import pytest
 
 from src.trainer.config import TrainConfig
-from src.trainer.flux.model_files import validate_flux_model_files
+from src.trainer.flux.model_files import validate_model_files
 
 
 def _touch(path, content=b"x"):
@@ -20,7 +20,7 @@ def _tokenizer_dir(path):
 def test_flux1_requires_every_component(tmp_path):
     config = TrainConfig.model_validate({"model_type": "flux1"})
     with pytest.raises(ValueError, match="transformer"):
-        validate_flux_model_files(config)
+        validate_model_files(config)
 
     flux1 = {
         "transformer_path": _touch(tmp_path / "t.safetensors"),
@@ -35,7 +35,7 @@ def test_flux1_requires_every_component(tmp_path):
         },
     }
     config = TrainConfig.model_validate({"model_type": "flux1", "flux1": flux1})
-    validate_flux_model_files(config)
+    validate_model_files(config)
 
 
 def test_weights_must_be_single_safetensors_file(tmp_path):
@@ -45,14 +45,14 @@ def test_weights_must_be_single_safetensors_file(tmp_path):
         {"model_type": "flux2_klein", "flux2_klein": {"transformer_path": str(folder)}}
     )
     with pytest.raises(ValueError, match="not found"):
-        validate_flux_model_files(config)
+        validate_model_files(config)
 
     ckpt = _touch(tmp_path / "t.ckpt")
     config = TrainConfig.model_validate(
         {"model_type": "flux2_klein", "flux2_klein": {"transformer_path": ckpt}}
     )
     with pytest.raises(ValueError, match="safetensors"):
-        validate_flux_model_files(config)
+        validate_model_files(config)
 
 
 def test_klein_text_encoder_needs_tokenizer_dir(tmp_path):
@@ -63,8 +63,8 @@ def test_klein_text_encoder_needs_tokenizer_dir(tmp_path):
     }
     config = TrainConfig.model_validate({"model_type": "flux2_klein", "flux2_klein": klein})
     with pytest.raises(ValueError, match="tokenizer directory"):
-        validate_flux_model_files(config)
+        validate_model_files(config)
 
     klein["qwen3"]["tokenizer_dir"] = _tokenizer_dir(tmp_path / "qwen")
     config = TrainConfig.model_validate({"model_type": "flux2_klein", "flux2_klein": klein})
-    validate_flux_model_files(config)
+    validate_model_files(config)
