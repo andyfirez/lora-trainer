@@ -13,16 +13,24 @@ from src.trainer.training_log import (
 
 def test_loss_recorder_moving_average() -> None:
     recorder = LossRecorder()
-    recorder.add(epoch=0, step=0, loss=0.2)
-    recorder.add(epoch=0, step=1, loss=0.4)
+    recorder.add(step=1, loss=0.2)
+    recorder.add(step=2, loss=0.4)
     assert recorder.moving_average == pytest.approx(0.3)
 
 
 def test_loss_recorder_replaces_step_on_later_epoch() -> None:
     recorder = LossRecorder()
-    recorder.add(epoch=0, step=0, loss=0.2)
-    recorder.add(epoch=1, step=0, loss=0.8)
-    assert recorder.moving_average == pytest.approx(0.8)
+    for step, loss in ((1, 0.9), (2, 0.9)):
+        recorder.add(step=step, loss=loss)
+    for step, loss in ((1, 0.2), (2, 0.4)):
+        recorder.add(step=step, loss=loss)
+    assert recorder.moving_average == pytest.approx(0.3)
+
+
+def test_loss_recorder_ignores_unseen_steps_after_resume() -> None:
+    recorder = LossRecorder()
+    recorder.add(step=7, loss=0.5)
+    assert recorder.moving_average == pytest.approx(0.5)
 
 
 def test_format_step_log() -> None:

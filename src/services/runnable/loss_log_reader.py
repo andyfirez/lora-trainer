@@ -5,6 +5,8 @@ from pathlib import Path
 
 from src.api.schemas.job_loss import JobLossResponse, LossPoint
 
+MAX_POINTS = 1_000_000
+
 
 def read_loss_log(
     log_path: Path,
@@ -17,7 +19,7 @@ def read_loss_log(
     if not log_path.is_file():
         return JobLossResponse(key=key, keys=[], points=[])
 
-    limit = min(limit, 20000)
+    limit = min(limit, MAX_POINTS)
     stride = max(1, stride)
 
     con = sqlite3.connect(str(log_path), timeout=30.0)
@@ -55,3 +57,26 @@ def read_loss_log(
         return JobLossResponse(key=key, keys=keys, points=points)
     finally:
         con.close()
+
+
+def read_epoch_loss_means(log_path: Path, steps_per_epoch: int) -> tuple[dict[int, float], int]:
+    """Mean ``loss/loss`` per 1-based epoch, and the last step that has a logged loss."""
+    if not log_path.is_file():
+        return {}, 0
+
+    con = sqlite3.connect(str(log_path), timeout=30.0)
+    con.execute("PRAGMA busy_timeout=30000;")
+    try:
+        rows = con.execute(
+            """
+            SELECT (step - 1) / ? + 1 AS epoch, AVG(value_real), MAX(step)
+            FROM metrics
+            WHERE key = 'loss/loss' AND step > 0
+            GROUP BY epoch
+            """,
+            (steps_per_epoch,),
+        ).fetchall()
+    finally:
+        con.close()
+    means = {row[0]: row[1] for row in rows if row[1] is not None}
+    return means, max((row[2] for row in rows), default=0)

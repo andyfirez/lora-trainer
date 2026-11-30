@@ -95,7 +95,12 @@ export default function LoraRunPanel({ lora, lossGraphRunKey }: LoraRunPanelProp
         />
       )}
 
-      {showLossGraph && <LossGraph loraId={id} isActive={isRunning} resetKey={String(lossGraphRunKey)} />}
+      {showLossGraph && <LossGraph
+          loraId={id}
+          isActive={isRunning}
+          status={lora.status}
+          resetKey={String(lossGraphRunKey)}
+        />}
 
       {showLogs && (
         <LiveLogsPanel

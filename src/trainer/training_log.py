@@ -14,25 +14,21 @@ from src.trainer.metric_logger import MetricLogger
 
 
 class LossRecorder:
+    """Average of the latest loss seen at each step position within an epoch."""
+
     def __init__(self) -> None:
-        self._loss_list: list[float] = []
+        self._losses: dict[int, float] = {}
         self._loss_total: float = 0.0
 
-    def add(self, *, epoch: int, step: int, loss: float) -> None:
-        if epoch == 0:
-            self._loss_list.append(loss)
-        else:
-            while len(self._loss_list) <= step:
-                self._loss_list.append(0.0)
-            self._loss_total -= self._loss_list[step]
-            self._loss_list[step] = loss
-        self._loss_total += loss
+    def add(self, *, step: int, loss: float) -> None:
+        self._loss_total += loss - self._losses.get(step, 0.0)
+        self._losses[step] = loss
 
     @property
     def moving_average(self) -> float:
-        if not self._loss_list:
+        if not self._losses:
             return 0.0
-        return self._loss_total / len(self._loss_list)
+        return self._loss_total / len(self._losses)
 
 
 def format_trainable_learning_rates(config: TrainConfig) -> str:
@@ -202,7 +198,7 @@ class JobTrainingLogger:
         epoch_step: int,
         part_lrs: dict[TrainablePart, float] | None = None,
     ) -> float:
-        self._loss_recorder.add(epoch=epoch - 1, step=epoch_step, loss=loss)
+        self._loss_recorder.add(step=epoch_step, loss=loss)
         avr_loss = self._loss_recorder.moving_average
         if self._progress_bar is not None:
             postfix: dict[str, str] = {"avr_loss": f"{avr_loss:.4f}", "lr": f"{lr:.2e}"}

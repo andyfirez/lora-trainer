@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Sequence
 
-from src.api.schemas.job_loss import JobLossResponse
+from src.api.schemas.job_loss import JobLossResponse, LoraEpochsResponse
 from src.db.repositories.dataset_repo import DatasetRepository
 from src.db.repositories.lora_repo import LoraRepository
 from src.db.tables.lora import Lora
@@ -11,6 +11,7 @@ from src.db.tables.runnable_mixin import RunnableStatus
 from src.services.datasets.training_validation import validate_dataset_for_training
 from src.services.loras.cleanup import cleanup_lora_artifacts
 from src.services.loras.discovery import LoraDiscoveryService
+from src.services.loras.epochs import TOLERANCE, build_epoch_report
 from src.services.loras.exceptions import (
     LoraCheckpointNotFoundError,
     LoraNameConflictError,
@@ -297,6 +298,25 @@ class LoraService:
         work_dir = resolve_lora_work_dir(lora, config)
         log_path = build_training_loss_log_path(work_dir)
         return read_loss_log(log_path, key=key, limit=limit, since_step=since_step, stride=stride)
+
+    async def get_epochs(self, lora_id: int) -> LoraEpochsResponse:
+        lora = await self.get_lora(lora_id)
+        if not lora.config_yaml:
+            return LoraEpochsResponse(tolerance=TOLERANCE)
+        config = TrainConfig.from_snapshot_yaml(lora.config_yaml)
+        work_dir = resolve_lora_work_dir(lora, config)
+        # The last progress update of a finished run may never reach the DB.
+        completed = lora.status == RunnableStatus.COMPLETED
+        return build_epoch_report(
+            work_dir=work_dir,
+            log_path=build_training_loss_log_path(work_dir),
+            lora_name=config.lora_name,
+            extension=config.output_format.value,
+            total_steps=lora.progress_total,
+            epoch_total=lora.progress_epoch_total,
+            progress_step=lora.progress_total if completed else lora.progress_step,
+            log_every=config.logging.log_every,
+        )
 
     def list_samples(self, lora: Lora) -> list[tuple[Path, str, dict]]:
         if not lora.output_path:

@@ -6,7 +6,7 @@ from pydantic import BaseModel
 
 from src.api.dependencies import LoraServiceDep
 from src.api.schemas.job_logs import JobLogsResponse
-from src.api.schemas.job_loss import JobLossResponse
+from src.api.schemas.job_loss import JobLossResponse, LoraEpochsResponse
 from src.api.schemas.loras import (
     CreateLoraRequest,
     LoraResponse,
@@ -85,6 +85,11 @@ async def get_lora_loss(
     stride: int = 1,
 ) -> JobLossResponse:
     return await service.get_loss(lora_id, key=key, limit=limit, since_step=since_step, stride=stride)
+
+
+@router.get("/{lora_id}/epochs", response_model=LoraEpochsResponse)
+async def get_lora_epochs(lora_id: int, service: LoraServiceDep) -> LoraEpochsResponse:
+    return await service.get_epochs(lora_id)
 
 
 @router.get("/{lora_id}/samples", response_model=LoraSamplesResponse)

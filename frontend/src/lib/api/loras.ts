@@ -17,6 +17,23 @@ export interface LossResponse {
   points: LossPoint[];
 }
 
+export interface EpochLoss {
+  epoch: number;
+  start_step: number;
+  end_step: number;
+  mean_loss: number | null;
+  weights_file: string | null;
+}
+
+export interface LoraEpochsResponse {
+  steps_per_epoch: number | null;
+  tolerance: number;
+  epochs: EpochLoss[];
+  best_epoch: number | null;
+  best_saved_epoch: number | null;
+  tolerant_epoch: number | null;
+}
+
 export interface CreateLoraRequest {
   name: string;
   config_yaml: string;
@@ -45,6 +62,7 @@ export const lorasApi = {
     const qs = search.toString();
     return api.get<LossResponse>(`/loras/${id}/loss${qs ? `?${qs}` : ""}`);
   },
+  getEpochs: (id: number) => api.get<LoraEpochsResponse>(`/loras/${id}/epochs`),
   getSamples: (id: number) => api.get<RunnableSamplesResponse>(`/loras/${id}/samples`),
   reproduce: (id: number, body: ReproduceLoraRequest = {}) =>
     api.post<LoraResponse>(`/loras/${id}/reproduce`, body),
